@@ -91,6 +91,42 @@ export const GARMENTS = {
     },
   },
 
+  hoodie: {
+    id: 'hoodie', name: 'パーカー', w: 56, h: 42, t: 0.8,
+    mask(x, y) {
+      if (y === 0) return x >= 23 && x <= 32; // フードの丸み
+      if (y <= 7) return x >= 21 && x <= 34; // フード
+      if (x >= 14 && x <= 41) return true; // 胴
+      return y <= 16; // 袖
+    },
+    pattern(x, y, back) {
+      const dark = '#6f5ea0';
+      if ((x <= 1 || x >= 54) && y <= 16) return dark; // 袖口
+      if (y >= 40) return dark; // 裾
+      if (y <= 7 && (y <= 1 || x === 21 || x === 34)) return '#7a68ad'; // フードのふち
+      if (!back) {
+        if ((x === 26 || x === 29) && y >= 8 && y <= 13) return '#f4f0ff'; // ひも
+        if (y >= 28 && y <= 35 && x >= 20 && x <= 35) {
+          if (y === 28 || x === 20 || x === 35) return '#7a68ad'; // ポケット
+        }
+      }
+      return '#8e7cc3';
+    },
+  },
+
+  socks: {
+    id: 'socks', name: '靴下', w: 13, h: 22, t: 0.2,
+    mask(x, y) {
+      return x <= 6 || y >= 16;
+    },
+    pattern(x, y) {
+      if (y <= 2) return x % 2 ? '#e6e1d6' : '#ffffff'; // ゴム口
+      if (y >= 16 && (x <= 2 || x >= 10)) return '#e2574c'; // かかと・つま先
+      if (y === 6 || y === 7 || y === 10 || y === 11) return '#f6c945';
+      return '#f3efe6';
+    },
+  },
+
   skirt: {
     id: 'skirt', name: 'スカート', w: 30, h: 25, t: 0.4,
     mask(x, y) {

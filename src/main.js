@@ -67,8 +67,8 @@ function renderStageList() {
 function beginRound(garment, storage) {
   const cloth = createCloth(garment);
   Object.assign(S, {
-    garment, storage, initial: cloth, cloth, moves: 0,
-    drag: null, anim: null, stored: null, shake: 0,
+    garment, storage, initial: cloth, cloth, moves: 0, history: [],
+    drag: null, anim: null, stored: null, shake: 0, script: 0, demoT0: performance.now(),
   });
   $('#rank').className = 'rank';
   const b = bbox(cloth);
@@ -116,7 +116,23 @@ function foldSpec(p, q) {
   return { axis, line, side, result };
 }
 
+// 元に戻せるように今の状態を積む
+function pushHistory() {
+  S.history.push({ cloth: S.cloth, script: S.script });
+}
+
+// チュートリアル（指アニメーション）の進み具合。手本どおりに折ったら次の手本へ、外れたら非表示
+function advanceScript(spec) {
+  const folds = S.stage?.folds;
+  if (!S.stage?.demo || S.script < 0) return;
+  const f = folds[S.script];
+  S.script = f && spec && f.axis === spec.axis && f.line === spec.line ? S.script + 1 : -1;
+  S.demoT0 = performance.now() + 500;
+}
+
 function startFold(spec) {
+  pushHistory();
+  advanceScript(spec);
   const { moving, staying } = partition(S.cloth, spec.axis, spec.line, spec.side);
   S.anim = { type: 'fold', t0: performance.now(), dur: 300, spec, moving, staying: { cells: staying } };
   sfx.fold();
@@ -124,20 +140,38 @@ function startFold(spec) {
 
 function doRotate() {
   if (!canAct()) return;
+  pushHistory();
+  advanceScript(null);
   S.anim = { type: 'rotate', t0: performance.now(), dur: 180, from: S.cloth, result: rotateCloth(S.cloth) };
   sfx.rotate();
 }
 
 function doFlip() {
   if (!canAct()) return;
+  pushHistory();
+  advanceScript(null);
   S.anim = { type: 'flip', t0: performance.now(), dur: 260, from: S.cloth, result: flipCloth(S.cloth) };
   sfx.flip();
 }
 
+// 1 手戻す。手数は減らない
+function doUndo() {
+  if (!canAct() || !S.history.length) return;
+  const h = S.history.pop();
+  S.cloth = h.cloth;
+  S.script = h.script;
+  S.demoT0 = performance.now() + 300;
+  sfx.flip();
+}
+
+// 最初からやり直し（新しい挑戦として手数も 0 に戻す）
 function doReset() {
   if (!canAct()) return;
   S.cloth = S.initial;
   S.moves = 0;
+  S.history = [];
+  S.script = 0;
+  S.demoT0 = performance.now() + 300;
   sfx.reset();
 }
 
@@ -325,6 +359,7 @@ $('#btn-back').onclick = goBack;
 $('#btn-rotate').onclick = doRotate;
 $('#btn-flip').onclick = doFlip;
 $('#btn-reset').onclick = doReset;
+$('#btn-undo').onclick = doUndo;
 $('#btn-skip').onclick = doSkip;
 $('#btn-store').onclick = tryStore;
 
@@ -333,6 +368,7 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'r') doRotate();
   else if (k === 'f') doFlip();
+  else if (k === 'z') doUndo();
   else if (k === 'backspace') { e.preventDefault(); doReset(); }
   else if (k === 'enter' || k === ' ') { e.preventDefault(); tryStore(); }
   else if (k === 'escape') goBack();
@@ -411,7 +447,8 @@ function updateHud() {
     info = `⏱ ${Math.ceil(S.ta.time)}　${S.ta.score}点`;
     warn = S.ta.time <= 10;
   }
-  const sig = cur + box + info + warn;
+  const demoDone = S.stage?.demo && S.script === S.stage.folds.length && !S.stored;
+  const sig = cur + box + info + warn + S.history.length + demoDone;
   if (sig === S.hudSig) return;
   S.hudSig = sig;
   $('#cur-size').innerHTML = cur;
@@ -419,6 +456,8 @@ function updateHud() {
   const pill = $('#game-info');
   pill.textContent = info;
   pill.classList.toggle('warn', warn);
+  $('#btn-undo').disabled = S.history.length === 0;
+  $('#btn-store').classList.toggle('pulse', !!demoDone);
 }
 
 function draw(now) {
@@ -500,7 +539,91 @@ function draw(now) {
     drawCloth(ctx, S.cloth, g, ox, oy, cs);
   }
 
+  if (S.stage?.guide && !S.stored && a?.type !== 'store') {
+    drawGuide(S.drag?.spec ? S.drag.spec.result : S.cloth, ox, oy, cs);
+  }
+  if (S.stage?.demo && !S.drag && !a && !S.stored && S.script >= 0 && S.script < S.stage.folds.length) {
+    drawDemo(S.stage.folds[S.script], now, ox, oy, cs);
+  }
+
   updateHud();
+}
+
+// 収納サイズの枠を服に重ねて表示（最初のステージ用ガイド）
+function drawGuide(cloth, ox, oy, cs) {
+  const st = S.storage;
+  const b = bbox(cloth);
+  const left = Math.round((b.minX + b.maxX + 1) / 2 - st.w / 2);
+  const top = Math.round((b.minY + b.maxY + 1) / 2 - st.d / 2);
+  const match = b.w <= st.w && b.h <= st.d;
+  const x = ox + left * cs, y = oy + top * cs, w = st.w * cs, h = st.d * cs;
+  ctx.save();
+  ctx.fillStyle = match ? 'rgba(47,158,99,0.10)' : 'rgba(156,108,63,0.08)';
+  ctx.fillRect(x, y, w, h);
+  ctx.setLineDash([8, 6]);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = match ? '#2f9e63' : '#9c6c3f';
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineDash([]);
+  ctx.font = '800 12px "M PLUS Rounded 1c", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.fillText(match ? '収納サイズ ✓' : '収納サイズ', x + 2, y + h + 5);
+  ctx.restore();
+}
+
+// 指のアニメーションで次の折り方を見せる
+function drawDemo(f, now, ox, oy, cs) {
+  const t = (now - S.demoT0) / 2200;
+  if (t < 0) return;
+  const p = t % 1;
+  const b = bbox(S.cloth);
+  const lo = f.axis === 'x' ? b.minX : b.minY;
+  const hi = f.axis === 'x' ? b.maxX : b.maxY;
+  const grab = f.side > 0 ? hi + 0.5 : lo + 0.5;
+  const drop = 2 * f.line - grab;
+  const mid = f.axis === 'x' ? (b.minY + b.maxY + 1) / 2 : (b.minX + b.maxX + 1) / 2;
+  const k = p < 0.2 ? 0 : p > 0.75 ? 1 : ease((p - 0.2) / 0.55);
+  const along = grab + (drop - grab) * k;
+  const pt = (v) => (f.axis === 'x' ? [ox + v * cs, oy + mid * cs] : [ox + mid * cs, oy + v * cs]);
+  const [gx, gy] = pt(grab);
+  const [cx, cy] = pt(along);
+  const [lx, ly] = pt(f.line);
+  const alpha = p < 0.1 ? p / 0.1 : p > 0.88 ? Math.max(0, (1 - p) / 0.12) : 1;
+  const pressed = p >= 0.15 && p <= 0.8;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  // 折り線のめやす
+  ctx.setLineDash([6, 6]);
+  ctx.strokeStyle = 'rgba(224,69,123,0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  if (f.axis === 'x') { ctx.moveTo(lx, oy + (b.minY - 1) * cs); ctx.lineTo(lx, oy + (b.maxY + 2) * cs); }
+  else { ctx.moveTo(ox + (b.minX - 1) * cs, ly); ctx.lineTo(ox + (b.maxX + 2) * cs, ly); }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // 軌跡
+  if (pressed || p > 0.8) {
+    ctx.strokeStyle = 'rgba(224,69,123,0.8)';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(gx, gy);
+    ctx.lineTo(cx, cy);
+    ctx.stroke();
+  }
+  // タッチ点
+  ctx.fillStyle = pressed ? 'rgba(224,69,123,0.45)' : 'rgba(224,69,123,0.2)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, pressed ? 14 : 18, 0, Math.PI * 2);
+  ctx.fill();
+  // 指
+  ctx.font = '34px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('👆', cx + 4, cy + (pressed ? 2 : 8));
+  ctx.restore();
 }
 
 let last = performance.now();

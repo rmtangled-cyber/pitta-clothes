@@ -49,11 +49,23 @@ function halvings(n, target) {
   return k;
 }
 
+// 平行移動・左右反転・上下反転で同じ形を同一視するハッシュ（並べ替え不要の順序非依存ハッシュ）
+function mixHash(a, b, c) {
+  let h = Math.imul(a * 73856093 ^ b * 19349663 ^ c * 83492791, 0x9e3779b1);
+  h ^= h >>> 15;
+  return Math.imul(h, 0x85ebca6b) >>> 0;
+}
 function canonical(m, b) {
-  const parts = [];
-  for (const [k, c] of m) parts.push((X(k) - b.minX) * 10000 + (Y(k) - b.minY) * 10 + c);
-  parts.sort((a, b) => a - b);
-  return parts.join(',');
+  const hs = [0, 0, 0, 0];
+  for (const [k, c] of m) {
+    const x = X(k), y = Y(k);
+    const lx = x - b.minX, rx = b.maxX - x, ty = y - b.minY, by = b.maxY - y;
+    hs[0] = (hs[0] + mixHash(lx, ty, c)) >>> 0;
+    hs[1] = (hs[1] + mixHash(rx, ty, c)) >>> 0;
+    hs[2] = (hs[2] + mixHash(lx, by, c)) >>> 0;
+    hs[3] = (hs[3] + mixHash(rx, by, c)) >>> 0;
+  }
+  return `${b.w}x${b.h}:${m.size}:${Math.min(...hs)}`;
 }
 
 // storage = { w, d, h }。PERFECT になる最短手数と手順を返す
@@ -81,13 +93,12 @@ export function solve(garment, storage, maxDepth = 7) {
         const lo = axis === 'x' ? b.minX : b.minY;
         const hi = axis === 'x' ? b.maxX : b.maxY;
         for (let line = lo + 1; line <= hi; line++) {
-          for (const side of [1, -1]) {
-            const n = foldCounts(m, axis, line, side);
-            if (!n) continue;
-            path.push({ axis, line, side });
-            if (dfs(n, g + 1)) return true;
-            path.pop();
-          }
+          // 左右（上下）どちら側を折っても結果は鏡像になり、以降の手数は同じなので片側だけ調べる
+          const n = foldCounts(m, axis, line, 1);
+          if (!n) continue;
+          path.push({ axis, line, side: 1 });
+          if (dfs(n, g + 1)) return true;
+          path.pop();
         }
       }
       return false;

@@ -2,7 +2,7 @@
 import { GARMENTS } from './garments.js';
 import { createCloth, fold, bbox, maxLayers, ceilHalf } from './cloth.js';
 
-const POOL = ['hanky', 'faceTowel', 'faceTowel', 'tshirt', 'tshirt', 'pants', 'skirt', 'longShirt', 'bathTowel'];
+const POOL = ['hanky', 'socks', 'faceTowel', 'faceTowel', 'tshirt', 'tshirt', 'pants', 'skirt', 'hoodie', 'longShirt', 'bathTowel'];
 
 export function generateRound(rand = Math.random) {
   const garment = GARMENTS[POOL[Math.floor(rand() * POOL.length)]];
