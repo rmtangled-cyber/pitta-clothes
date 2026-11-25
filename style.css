@@ -134,11 +134,6 @@ h1 {
 .controls .btn { flex: 1 1 0; min-width: 0; max-width: 160px; padding: 10px 6px; font-size: 0.95rem; }
 .controls .btn.primary { flex-grow: 1.4; }
 .controls .ic { margin-right: 4px; }
-.btn.pulse { animation: pulse 0.9s ease-in-out infinite; }
-@keyframes pulse {
-  0%, 100% { transform: scale(1); box-shadow: 0 3px 0 var(--ink); }
-  50% { transform: scale(1.08); box-shadow: 0 3px 0 var(--ink), 0 0 0 6px rgba(224, 69, 123, 0.25); }
-}
 @media (max-width: 480px) {
   .controls { gap: 6px; padding-left: 8px; padding-right: 8px; flex-wrap: nowrap; }
   .controls .btn {

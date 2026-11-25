@@ -6,10 +6,10 @@ import { createCloth, fold, bbox, maxLayers, ceilHalf } from './cloth.js';
 const f = (axis, line, side) => ({ axis, line, side });
 
 const DEFS = [
-  { id: 'hanky-half', name: 'はじめての半分', garment: 'hanky', par: 1, guide: true, demo: true,
-    hint: '布の端をつかんで、折りたい方へドラッグ！',
+  { id: 'hanky-half', name: 'はじめての半分', garment: 'hanky', par: 1, demo: true, locked: true,
+    hint: '下のはしをつかんで、上へドラッグ！',
     folds: [f('y', 6, 1)] },
-  { id: 'hanky-quarter', name: '四つ折り', garment: 'hanky', par: 2, guide: true, demo: true,
+  { id: 'hanky-quarter', name: '四つ折り', garment: 'hanky', par: 2, demo: true,
     hint: '縦にも横にも折れるよ。',
     folds: [f('y', 6, 1), f('x', 6, 1)] },
   { id: 'towel-thirds', name: '三つ折り', garment: 'faceTowel', par: 2,

@@ -106,6 +106,12 @@ const canAct = () => S && !S.anim && !S.stored && !S.over && !modalOpen();
 function foldSpec(p, q) {
   const dx = q.x - p.x, dy = q.y - p.y;
   if (Math.hypot(dx, dy) < 0.8) return null;
+  if (S.stage?.locked) {
+    // チュートリアル：決められた折り方（下から上へ半分）だけ
+    const f = S.stage.folds[S.script];
+    if (!f || S.script !== 0 || dy > -1.5 || Math.abs(dx) > Math.abs(dy)) return null;
+    return { ...f, result: fold(S.cloth, f.axis, f.line, f.side) };
+  }
   const axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
   const pa = axis === 'x' ? p.x : p.y;
   const qa = axis === 'x' ? q.x : q.y;
@@ -118,7 +124,7 @@ function foldSpec(p, q) {
 
 // 元に戻せるように今の状態を積む
 function pushHistory() {
-  S.history.push({ cloth: S.cloth, script: S.script });
+  S.history.push({ cloth: S.cloth, script: S.script, moves: S.moves });
 }
 
 // チュートリアル（指アニメーション）の進み具合。手本どおりに折ったら次の手本へ、外れたら非表示
@@ -139,7 +145,7 @@ function startFold(spec) {
 }
 
 function doRotate() {
-  if (!canAct()) return;
+  if (!canAct() || S.stage?.locked) return;
   pushHistory();
   advanceScript(null);
   S.anim = { type: 'rotate', t0: performance.now(), dur: 180, from: S.cloth, result: rotateCloth(S.cloth) };
@@ -147,26 +153,28 @@ function doRotate() {
 }
 
 function doFlip() {
-  if (!canAct()) return;
+  if (!canAct() || S.stage?.locked) return;
   pushHistory();
   advanceScript(null);
   S.anim = { type: 'flip', t0: performance.now(), dur: 260, from: S.cloth, result: flipCloth(S.cloth) };
   sfx.flip();
 }
 
-// 1 手戻す。手数は減らない
+// 1 手戻す（手数も戻る）
 function doUndo() {
-  if (!canAct() || !S.history.length) return;
+  if (!canAct() || !S.history.length || S.stage?.locked) return;
   const h = S.history.pop();
   S.cloth = h.cloth;
   S.script = h.script;
+  S.moves = h.moves;
   S.demoT0 = performance.now() + 300;
   sfx.flip();
+  checkAutoClear();
 }
 
 // 最初からやり直し（新しい挑戦として手数も 0 に戻す）
 function doReset() {
-  if (!canAct()) return;
+  if (!canAct() || S.stage?.locked) return;
   S.cloth = S.initial;
   S.moves = 0;
   S.history = [];
@@ -182,8 +190,10 @@ function doSkip() {
   nextTARound();
 }
 
-function tryStore() {
-  if (!canAct()) return;
+// from: 運んできたときの描画原点（なければ盤面の位置から）
+function tryStore(from = null) {
+  if (!canAct() || S.mode !== 'puzzle') return;
+  if (S.stage.locked && (S.script < S.stage.folds.length || !from)) return;
   const fit = evaluateFit(S.cloth, S.storage, S.garment.t);
   if (!fit.ok) {
     sfx.fail();
@@ -192,14 +202,29 @@ function tryStore() {
     if (fit.reason === 'overflow') msg = fit.rotatedFits ? 'はみ出してる！ 回転すると入るかも？' : 'はみ出してる！';
     else if (fit.reason === 'thick') msg = `分厚すぎて入らない！（厚さ ${fit.heightCm}cm）`;
     else msg = `ゆるすぎる…（すき間 ${fit.slackCm}cm）`;
-    if (S.mode === 'ta') {
-      S.ta.time = Math.max(0, S.ta.time - 2);
-      msg += '　−2秒';
-    }
     toast(msg);
     return;
   }
-  S.anim = { type: 'store', t0: performance.now(), dur: 450, fit };
+  S.anim = { type: 'store', t0: performance.now(), dur: 450, fit, from };
+}
+
+// タイムアタック：目標サイズ（PERFECT）になったら自動でしまう。向きが違うだけなら回して入れる
+function checkAutoClear() {
+  if (S.mode !== 'ta' || S.anim || S.stored || S.over) return;
+  let fit = evaluateFit(S.cloth, S.storage, S.garment.t);
+  if (!fit.ok && fit.rotatedFits) {
+    const r = rotateCloth(S.cloth);
+    const rf = evaluateFit(r, S.storage, S.garment.t);
+    if (rf.ok && rf.rank === 'PERFECT') { S.cloth = r; fit = rf; }
+  }
+  if (fit.ok && fit.rank === 'PERFECT') {
+    S.anim = { type: 'store', t0: performance.now(), dur: 450, fit, from: null };
+  } else if (fit.reason === 'thick') {
+    const st = S.storage;
+    const b = bbox(S.cloth);
+    const sizeOk = [[st.w, st.d], [st.d, st.w]].some(([w, d]) => b.w <= w && b.h <= d && (w - b.w + d - b.h) * CELL_CM <= 2);
+    if (sizeOk) toast('サイズはぴったり…でも分厚すぎ！ 戻して折り直そう');
+  }
 }
 
 function onStored(fit) {
@@ -244,7 +269,7 @@ function onStored(fit) {
     S.ta.score += pts;
     S.ta.count += 1;
     S.ta.time += bonus;
-    toast(`+${pts}点${bonus ? `　+${bonus}秒` : ''}`, 900);
+    toast(`ぴったり！ +${pts}点${bonus ? `　+${bonus}秒` : ''}`, 900);
     setTimeout(() => {
       if (S === token && !S.over) nextTARound();
     }, 900);
@@ -326,16 +351,33 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   canvas.classList.add('dragging');
 });
+// 収納パネルの上まで運んだら「しまう」モード（パズルのみ）
+function canCarry() {
+  if (S.mode !== 'puzzle') return false;
+  return !S.stage.locked || S.script >= S.stage.folds.length;
+}
 canvas.addEventListener('pointermove', (e) => {
   if (!S?.drag || e.pointerId !== S.drag.id) return;
-  S.drag.spec = foldSpec(S.drag.p, toWorld(e));
+  const r = canvas.getBoundingClientRect();
+  const sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const pn = S.layout?.panel;
+  const inPanel = pn && sx >= pn.x && sx <= pn.x + pn.w && sy >= pn.y && sy <= pn.y + pn.h;
+  if (inPanel) {
+    S.drag.spec = null;
+    S.drag.carry = canCarry() ? { sx, sy } : null;
+  } else {
+    S.drag.carry = null;
+    S.drag.spec = foldSpec(S.drag.p, toWorld(e));
+  }
 });
 function endDrag(e, commit) {
   if (!S?.drag || e.pointerId !== S.drag.id) return;
-  const spec = S.drag.spec;
+  const { spec, carry, p } = S.drag;
   S.drag = null;
   canvas.classList.remove('dragging');
-  if (commit && spec && canAct()) startFold(spec);
+  if (!commit || !canAct()) return;
+  if (carry) tryStore([carry.sx - p.x * S.view.cs, carry.sy - p.y * S.view.cs]);
+  else if (spec) startFold(spec);
 }
 canvas.addEventListener('pointerup', (e) => endDrag(e, true));
 canvas.addEventListener('pointercancel', (e) => endDrag(e, false));
@@ -370,7 +412,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'f') doFlip();
   else if (k === 'z') doUndo();
   else if (k === 'backspace') { e.preventDefault(); doReset(); }
-  else if (k === 'enter' || k === ' ') { e.preventDefault(); tryStore(); }
+  else if (k === 'enter' || k === ' ') { e.preventDefault(); tryStore(); }  // パズルのみ（tryStore 内で判定）
   else if (k === 'escape') goBack();
 });
 
@@ -384,8 +426,11 @@ function update(now, dt) {
     if (a.type === 'fold') {
       S.cloth = a.spec.result;
       S.moves += 1;
+      if (S.stage?.demo && S.script === S.stage.folds.length) toast('服をつかんで、引き出しまで運ぼう！', 3000);
+      checkAutoClear();
     } else if (a.type === 'rotate' || a.type === 'flip') {
       S.cloth = a.result;
+      checkAutoClear();
     } else if (a.type === 'store') {
       S.stored = a.fit;
       onStored(a.fit);
@@ -447,8 +492,8 @@ function updateHud() {
     info = `⏱ ${Math.ceil(S.ta.time)}　${S.ta.score}点`;
     warn = S.ta.time <= 10;
   }
-  const demoDone = S.stage?.demo && S.script === S.stage.folds.length && !S.stored;
-  const sig = cur + box + info + warn + S.history.length + demoDone;
+  const locked = !!S.stage?.locked;
+  const sig = cur + box + info + warn + S.history.length + locked + S.script + S.mode;
   if (sig === S.hudSig) return;
   S.hudSig = sig;
   $('#cur-size').innerHTML = cur;
@@ -456,8 +501,10 @@ function updateHud() {
   const pill = $('#game-info');
   pill.textContent = info;
   pill.classList.toggle('warn', warn);
-  $('#btn-undo').disabled = S.history.length === 0;
-  $('#btn-store').classList.toggle('pulse', !!demoDone);
+  $('#btn-undo').disabled = locked || S.history.length === 0;
+  for (const id of ['#btn-rotate', '#btn-flip', '#btn-reset']) $(id).disabled = locked;
+  $('#btn-store').classList.toggle('hidden', S.mode !== 'puzzle');
+  $('#btn-store').disabled = locked; // チュートリアルはドラッグでしまう
 }
 
 function draw(now) {
@@ -466,6 +513,7 @@ function draw(now) {
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const L = layout();
+  S.layout = L;
   const { main, panel, cs } = L;
   let ox = main.x + main.w / 2 - cam.x * cs;
   const oy = main.y + main.h / 2 - cam.y * cs;
@@ -487,7 +535,9 @@ function draw(now) {
   ctx.font = '800 13px "M PLUS Rounded 1c", sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(`収納  ${st.w * CELL_CM} × ${st.d * CELL_CM} cm`, panel.x + panel.w / 2, panel.y + 22);
-  drawStorage(ctx, box, !!S.stored);
+  S.box = box;
+  const carry = S.drag?.carry;
+  drawStorage(ctx, box, !!S.stored || !!carry);
 
   // 収納先での原点（布の外接矩形を箱の中央に）
   const storedOrigin = (cloth) => {
@@ -509,7 +559,8 @@ function draw(now) {
   } else if (a?.type === 'store') {
     const t = ease(Math.min(1, (now - a.t0) / a.dur));
     const [sx, sy] = storedOrigin(S.cloth);
-    drawCloth(ctx, S.cloth, g, ox + (sx - ox) * t, oy + (sy - oy) * t, cs, { shadow: t < 0.9 });
+    const [fx, fy] = a.from || [ox, oy];
+    drawCloth(ctx, S.cloth, g, fx + (sx - fx) * t, fy + (sy - fy) * t, cs, { shadow: t < 0.9 });
   } else if (a?.type === 'fold') {
     const t = ease(Math.min(1, (now - a.t0) / a.dur));
     drawCloth(ctx, a.staying, g, ox, oy, cs);
@@ -530,6 +581,10 @@ function draw(now) {
     ctx.translate(-cx, -cy);
     drawCloth(ctx, target, g, ox, oy, cs);
     ctx.restore();
+  } else if (carry) {
+    drawCloth(ctx, S.cloth, g, ox, oy, cs, { alpha: 0.25, shadow: false, outline: false });
+    const p = S.drag.p;
+    drawCloth(ctx, S.cloth, g, carry.sx - p.x * cs, carry.sy - p.y * cs, cs, { alpha: 0.92 });
   } else if (S.drag?.spec) {
     const spec = S.drag.spec;
     drawCloth(ctx, S.cloth, g, ox, oy, cs, { alpha: 0.3, shadow: false, outline: false });
@@ -539,38 +594,12 @@ function draw(now) {
     drawCloth(ctx, S.cloth, g, ox, oy, cs);
   }
 
-  if (S.stage?.guide && !S.stored && a?.type !== 'store') {
-    drawGuide(S.drag?.spec ? S.drag.spec.result : S.cloth, ox, oy, cs);
-  }
-  if (S.stage?.demo && !S.drag && !a && !S.stored && S.script >= 0 && S.script < S.stage.folds.length) {
-    drawDemo(S.stage.folds[S.script], now, ox, oy, cs);
+  if (S.stage?.demo && !S.drag && !a && !S.stored && S.script >= 0) {
+    if (S.script < S.stage.folds.length) drawDemo(S.stage.folds[S.script], now, ox, oy, cs);
+    else drawStoreDemo(now, ox, oy, cs);
   }
 
   updateHud();
-}
-
-// 収納サイズの枠を服に重ねて表示（最初のステージ用ガイド）
-function drawGuide(cloth, ox, oy, cs) {
-  const st = S.storage;
-  const b = bbox(cloth);
-  const left = Math.round((b.minX + b.maxX + 1) / 2 - st.w / 2);
-  const top = Math.round((b.minY + b.maxY + 1) / 2 - st.d / 2);
-  const match = b.w <= st.w && b.h <= st.d;
-  const x = ox + left * cs, y = oy + top * cs, w = st.w * cs, h = st.d * cs;
-  ctx.save();
-  ctx.fillStyle = match ? 'rgba(47,158,99,0.10)' : 'rgba(156,108,63,0.08)';
-  ctx.fillRect(x, y, w, h);
-  ctx.setLineDash([8, 6]);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = match ? '#2f9e63' : '#9c6c3f';
-  ctx.strokeRect(x, y, w, h);
-  ctx.setLineDash([]);
-  ctx.font = '800 12px "M PLUS Rounded 1c", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.fillStyle = ctx.strokeStyle;
-  ctx.fillText(match ? '収納サイズ ✓' : '収納サイズ', x + 2, y + h + 5);
-  ctx.restore();
 }
 
 // 指のアニメーションで次の折り方を見せる
@@ -590,8 +619,7 @@ function drawDemo(f, now, ox, oy, cs) {
   const [gx, gy] = pt(grab);
   const [cx, cy] = pt(along);
   const [lx, ly] = pt(f.line);
-  const alpha = p < 0.1 ? p / 0.1 : p > 0.88 ? Math.max(0, (1 - p) / 0.12) : 1;
-  const pressed = p >= 0.15 && p <= 0.8;
+  const alpha = fingerAlpha(p);
   ctx.save();
   ctx.globalAlpha = alpha;
   // 折り線のめやす
@@ -602,7 +630,37 @@ function drawDemo(f, now, ox, oy, cs) {
   if (f.axis === 'x') { ctx.moveTo(lx, oy + (b.minY - 1) * cs); ctx.lineTo(lx, oy + (b.maxY + 2) * cs); }
   else { ctx.moveTo(ox + (b.minX - 1) * cs, ly); ctx.lineTo(ox + (b.maxX + 2) * cs, ly); }
   ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.restore();
+  drawFinger(gx, gy, cx, cy, p, alpha);
+}
+
+// 指のアニメーションで「服を引き出しまで運ぶ」を見せる
+function drawStoreDemo(now, ox, oy, cs) {
+  const t = (now - S.demoT0) / 2200;
+  if (t < 0 || !S.box) return;
+  const p = t % 1;
+  const b = bbox(S.cloth);
+  const gx = ox + ((b.minX + b.maxX + 1) / 2) * cs, gy = oy + ((b.minY + b.maxY + 1) / 2) * cs;
+  const tx = S.box.x + S.box.w / 2, ty = S.box.y + S.box.h / 2;
+  const k = p < 0.2 ? 0 : p > 0.75 ? 1 : ease((p - 0.2) / 0.55);
+  const cx = gx + (tx - gx) * k, cy = gy + (ty - gy) * k;
+  const alpha = fingerAlpha(p);
+  // 運ばれていく服の影
+  if (k > 0) {
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.5;
+    drawCloth(ctx, S.cloth, S.garment, ox + (cx - gx), oy + (cy - gy), cs, { shadow: false });
+    ctx.restore();
+  }
+  drawFinger(gx, gy, cx, cy, p, alpha);
+}
+
+const fingerAlpha = (p) => (p < 0.1 ? p / 0.1 : p > 0.88 ? Math.max(0, (1 - p) / 0.12) : 1);
+
+function drawFinger(gx, gy, cx, cy, p, alpha) {
+  const pressed = p >= 0.15 && p <= 0.8;
+  ctx.save();
+  ctx.globalAlpha = alpha;
   // 軌跡
   if (pressed || p > 0.8) {
     ctx.strokeStyle = 'rgba(224,69,123,0.8)';
