@@ -1,6 +1,6 @@
 import { GARMENTS } from './garments.js';
 import {
-  createCloth, fold, partition, rotateCloth, flipCloth, bbox, maxLayers, evaluateFit, round1, CELL_CM,
+  createCloth, fold, partition, rotateCloth, flipCloth, bbox, maxLayers, evaluateFit, neatness, round1, CELL_CM,
 } from './cloth.js';
 import { STAGES } from './stages.js';
 import { generateRound } from './ta.js';
@@ -13,9 +13,8 @@ const canvas = $('#board');
 const ctx = canvas.getContext('2d');
 
 const TA_SECONDS = 90;
-const TA_POINTS = { PERFECT: 300, GREAT: 200, GOOD: 100 };
-const TA_BONUS = { PERFECT: 5, GREAT: 2, GOOD: 0 };
-const BASE_STARS = { PERFECT: 3, GREAT: 2, GOOD: 1 };
+const TA_BONUS_SEC = 3;
+const STAR_POP = { 3: ['きれい！', 'PERFECT'], 2: ['いいね！', 'GREAT'], 1: ['しまえた', 'GOOD'] };
 
 let save = loadSave();
 setMuted(!!save.muted);
@@ -38,7 +37,7 @@ const starsHtml = (n) => '★'.repeat(n) + `<span class="off">${'★'.repeat(3 -
 
 function updateTitle() {
   let t = `★ ${totalStars()} / ${STAGES.length * 3}`;
-  if (save.ta.score) t += `　TAベスト ${save.ta.score}点（${save.ta.count}枚）`;
+  if (save.ta.count) t += `　TAベスト ${save.ta.count}枚`;
   $('#title-best').textContent = t;
   $('#btn-sound').textContent = isMuted() ? '🔇 効果音 OFF' : '🔊 効果音 ON';
 }
@@ -55,7 +54,7 @@ function renderStageList() {
     b.innerHTML =
       `<span class="no">STAGE ${i + 1}</span>` +
       `<span class="nm">${unlocked ? st.name : '？？？'}</span>` +
-      `<span class="gm">${unlocked ? st.garment.name : '🔒'}${rec ? `　最少 ${rec.best}手` : ''}</span>` +
+      `<span class="gm">${unlocked ? st.garment.name : '🔒'}${rec?.score ? `　最高 ${rec.score}点` : ''}</span>` +
       `<span class="stars">${starsHtml(rec?.stars || 0)}</span>`;
     b.onclick = () => { sfx.click(); startPuzzle(i); };
     list.appendChild(b);
@@ -64,10 +63,10 @@ function renderStageList() {
 }
 
 // ---------- ゲーム開始 ----------
-function beginRound(garment, storage) {
+function beginRound(garment, storage, target) {
   const cloth = createCloth(garment);
   Object.assign(S, {
-    garment, storage, initial: cloth, cloth, moves: 0, history: [],
+    garment, storage, target, initial: cloth, cloth, moves: 0, history: [], axes: [], rot: 0,
     drag: null, anim: null, stored: null, shake: 0, script: 0, demoT0: performance.now(),
   });
   $('#rank').className = 'rank';
@@ -80,7 +79,7 @@ function startPuzzle(i) {
   const stage = STAGES[i];
   show('game');
   S = { mode: 'puzzle', index: i, stage };
-  beginRound(stage.garment, stage.storage);
+  beginRound(stage.garment, stage.storage, stage.target);
   $('#game-title').textContent = `${i + 1}. ${stage.name}`;
   $('#btn-skip').classList.add('hidden');
   toast(stage.hint, 4000);
@@ -88,7 +87,7 @@ function startPuzzle(i) {
 
 function startTA() {
   show('game');
-  S = { mode: 'ta', ta: { time: TA_SECONDS, score: 0, count: 0, lastTick: TA_SECONDS }, over: false };
+  S = { mode: 'ta', ta: { time: TA_SECONDS, count: 0, lastTick: TA_SECONDS }, over: false };
   $('#btn-skip').classList.remove('hidden');
   nextTARound();
   toast('90秒で何枚しまえる？', 2500);
@@ -96,7 +95,7 @@ function startTA() {
 
 function nextTARound() {
   const r = generateRound();
-  beginRound(r.garment, r.storage);
+  beginRound(r.garment, r.storage, r.target);
   $('#game-title').textContent = `TA：${r.garment.name}`;
 }
 
@@ -124,7 +123,7 @@ function foldSpec(p, q) {
 
 // 元に戻せるように今の状態を積む
 function pushHistory() {
-  S.history.push({ cloth: S.cloth, script: S.script, moves: S.moves });
+  S.history.push({ cloth: S.cloth, script: S.script, moves: S.moves, axes: S.axes, rot: S.rot });
 }
 
 // チュートリアル（指アニメーション）の進み具合。手本どおりに折ったら次の手本へ、外れたら非表示
@@ -138,6 +137,9 @@ function advanceScript(spec) {
 
 function startFold(spec) {
   pushHistory();
+  // 服を最初の向きに戻したときの折り線の向きを記録（手順の採点用）
+  const swap = S.rot % 2 === 1;
+  S.axes = [...S.axes, swap ? (spec.axis === 'x' ? 'y' : 'x') : spec.axis];
   advanceScript(spec);
   const { moving, staying } = partition(S.cloth, spec.axis, spec.line, spec.side);
   S.anim = { type: 'fold', t0: performance.now(), dur: 300, spec, moving, staying: { cells: staying } };
@@ -148,6 +150,7 @@ function doRotate() {
   if (!canAct() || S.stage?.locked) return;
   pushHistory();
   advanceScript(null);
+  S.rot += 1;
   S.anim = { type: 'rotate', t0: performance.now(), dur: 180, from: S.cloth, result: rotateCloth(S.cloth) };
   sfx.rotate();
 }
@@ -167,6 +170,8 @@ function doUndo() {
   S.cloth = h.cloth;
   S.script = h.script;
   S.moves = h.moves;
+  S.axes = h.axes;
+  S.rot = h.rot;
   S.demoT0 = performance.now() + 300;
   sfx.flip();
   checkAutoClear();
@@ -177,6 +182,8 @@ function doReset() {
   if (!canAct() || S.stage?.locked) return;
   S.cloth = S.initial;
   S.moves = 0;
+  S.axes = [];
+  S.rot = 0;
   S.history = [];
   S.script = 0;
   S.demoT0 = performance.now() + 300;
@@ -200,96 +207,97 @@ function tryStore(from = null) {
     S.shake = performance.now();
     let msg;
     if (fit.reason === 'overflow') msg = fit.rotatedFits ? 'はみ出してる！ 回転すると入るかも？' : 'はみ出してる！';
-    else if (fit.reason === 'thick') msg = `分厚すぎて入らない！（厚さ ${fit.heightCm}cm）`;
-    else msg = `ゆるすぎる…（すき間 ${fit.slackCm}cm）`;
+    else msg = `分厚すぎて入らない！（厚さ ${fit.heightCm}cm）`;
     toast(msg);
     return;
   }
   S.anim = { type: 'store', t0: performance.now(), dur: 450, fit, from };
 }
 
-// タイムアタック：目標サイズ（PERFECT）になったら自動でしまう。向きが違うだけなら回して入れる
+// タイムアタック：収納に入る大きさになったら自動でしまう。向きが違うだけなら回して入れる
 function checkAutoClear() {
   if (S.mode !== 'ta' || S.anim || S.stored || S.over) return;
   let fit = evaluateFit(S.cloth, S.storage, S.garment.t);
   if (!fit.ok && fit.rotatedFits) {
     const r = rotateCloth(S.cloth);
     const rf = evaluateFit(r, S.storage, S.garment.t);
-    if (rf.ok && rf.rank === 'PERFECT') { S.cloth = r; fit = rf; }
+    if (rf.ok || rf.reason === 'thick') { S.cloth = r; fit = rf; }
   }
-  if (fit.ok && fit.rank === 'PERFECT') {
+  if (fit.ok) {
     S.anim = { type: 'store', t0: performance.now(), dur: 450, fit, from: null };
   } else if (fit.reason === 'thick') {
-    const st = S.storage;
-    const b = bbox(S.cloth);
-    const sizeOk = [[st.w, st.d], [st.d, st.w]].some(([w, d]) => b.w <= w && b.h <= d && (w - b.w + d - b.h) * CELL_CM <= 2);
-    if (sizeOk) toast('サイズはぴったり…でも分厚すぎ！ 戻して折り直そう');
+    toast('サイズはOK…でも分厚すぎ！ 戻して折り直そう');
   }
 }
 
 function onStored(fit) {
-  const rank = fit.rank;
-  sfx[rank.toLowerCase()]();
-  rankPop(rank);
   const token = S;
   if (S.mode === 'puzzle') {
     const { stage, index } = S;
-    const base = BASE_STARS[rank];
-    const stars = S.moves > stage.par ? Math.max(1, base - 1) : base;
+    const n = neatness(S.cloth, S.target, S.moves, stage.par, S.axes, stage.folds.map((f) => f.axis));
+    const [label, cls] = STAR_POP[n.stars];
+    ({ 3: sfx.perfect, 2: sfx.great, 1: sfx.good })[n.stars]();
+    rankPop(label, cls);
     const prev = save.stages[stage.id];
     save.stages[stage.id] = {
-      stars: Math.max(stars, prev?.stars || 0),
-      best: Math.min(S.moves, prev?.best ?? Infinity),
+      stars: Math.max(n.stars, prev?.stars || 0),
+      score: Math.max(n.score, prev?.score || 0),
     };
     writeSave(save);
     const moves = S.moves;
     setTimeout(() => {
       if (S !== token) return;
       let note = '';
-      if (stars < 3) {
-        note = rank !== 'PERFECT'
-          ? '<br>すき間 2cm 以内で PERFECT！'
-          : `<br>${stage.par}手でできるかな？`;
-      }
+      if (n.order < 25) note = `<br>たたむ順番がちがうかも。お手本：${orderText(stage)}`;
+      else if (n.shape < 45) note = '<br>収納にうすく見えるのが、お手本の仕上がり。近づけてみよう！';
+      else if (n.steps < 15) note = `<br>${stage.par}手でたためるかな？`;
+      else if (n.stars < 3) note = '<br>四角く、きっちり重ねるともっときれいに。';
       const buttons = [];
       if (index < STAGES.length - 1) buttons.push({ label: '次のステージ', cls: 'primary', on: () => startPuzzle(index + 1) });
       buttons.push({ label: 'もう一度', cls: index < STAGES.length - 1 ? '' : 'primary', on: () => startPuzzle(index) });
       buttons.push({ label: 'ステージをえらぶ', cls: 'ghost', on: () => show('stages') });
       openModal(
-        index === STAGES.length - 1 && stars === 3 ? '全クリア！' : 'しまえた！',
-        `<div class="big-stars stars">${starsHtml(stars)}</div>` +
-          `<strong>${rank}</strong>　手数 <strong>${moves}</strong>（目安 ${stage.par}）` +
-          `<br>すき間 ${fit.slackCm}cm／厚さ ${fit.heightCm}cm${note}`,
+        index === STAGES.length - 1 && n.stars === 3 ? '全クリア！' : 'しまえた！',
+        `<div class="big-stars stars">${starsHtml(n.stars)}</div>` +
+          `きれいさ <strong style="font-size:1.4rem">${n.score}</strong> 点` +
+          `<div class="breakdown">形 ${n.shape}/50　順番 ${n.order}/25　四角さ ${n.square}/10<br>手数 ${n.steps}/15（${moves}手／目安 ${stage.par}手）</div>` +
+          note,
         buttons,
       );
     }, 950);
   } else {
-    const pts = TA_POINTS[rank];
-    const bonus = TA_BONUS[rank];
-    S.ta.score += pts;
+    sfx.great();
+    rankPop('IN!', 'PERFECT');
     S.ta.count += 1;
-    S.ta.time += bonus;
-    toast(`ぴったり！ +${pts}点${bonus ? `　+${bonus}秒` : ''}`, 900);
+    S.ta.time += TA_BONUS_SEC;
+    toast(`しまえた！ +${TA_BONUS_SEC}秒`, 900);
     setTimeout(() => {
       if (S === token && !S.over) nextTARound();
     }, 900);
   }
 }
 
+// お手本の順番を「わき → わき → 裾」のように言葉で
+function orderText(stage) {
+  const g = stage.garment;
+  return stage.folds.map((f) => {
+    if (f.axis === 'x') return g.id === 'socks' ? 'つま先' : g.id.includes('Towel') || g.id === 'hanky' ? 'たて' : 'わき';
+    return g.id === 'hoodie' && f.line === 8 ? 'フード' : g.id.includes('Towel') || g.id === 'hanky' ? 'よこ' : '裾';
+  }).join(' → ');
+}
+
 function endTA() {
   S.over = true;
   S.drag = null;
   sfx.end();
-  const { score, count } = S.ta;
-  const isBest = score > (save.ta.score || 0);
-  if (isBest) save.ta = { score, count };
-  else if (count > (save.ta.count || 0)) save.ta.count = count;
+  const { count } = S.ta;
+  const isBest = count > (save.ta.count || 0);
+  if (isBest) save.ta = { count };
   writeSave(save);
   openModal(
     'タイムアップ！',
-    `<strong style="font-size:2rem">${score}</strong> 点${isBest ? '　🎉 NEW!' : ''}` +
-      `<br>しまった服 <strong>${count}</strong> 枚` +
-      `<br>ベスト ${save.ta.score}点`,
+    `しまった服 <strong style="font-size:2rem">${count}</strong> 枚${isBest ? '　🎉 NEW!' : ''}` +
+      `<br>ベスト ${save.ta.count}枚`,
     [
       { label: 'もう一度', cls: 'primary', on: () => startTA() },
       { label: 'タイトルへ', cls: 'ghost', on: () => show('title') },
@@ -307,12 +315,12 @@ function toast(msg, ms = 1800) {
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
-function rankPop(rank) {
+function rankPop(text, cls) {
   const el = $('#rank');
   el.className = 'rank';
   void el.offsetWidth;
-  el.textContent = rank;
-  el.className = `rank show ${rank}`;
+  el.textContent = text;
+  el.className = `rank show ${cls}`;
 }
 
 const modalOpen = () => !$('#modal').classList.contains('hidden');
@@ -489,7 +497,7 @@ function updateHud() {
   let info, warn = false;
   if (S.mode === 'puzzle') info = `手数 ${S.moves}／目安 ${S.stage.par}`;
   else {
-    info = `⏱ ${Math.ceil(S.ta.time)}　${S.ta.score}点`;
+    info = `⏱ ${Math.ceil(S.ta.time)}　${S.ta.count}枚`;
     warn = S.ta.time <= 10;
   }
   const locked = !!S.stage?.locked;
@@ -544,6 +552,11 @@ function draw(now) {
     const b = bbox(cloth);
     return [box.x + (bw - b.w * cs) / 2 - b.minX * cs, box.y + (bh - b.h * cs) / 2 - b.minY * cs];
   };
+  // お手本の完成形をうすく
+  if (!S.stored && S.anim?.type !== 'store' && S.target) {
+    const [tx, ty] = storedOrigin(S.target);
+    drawCloth(ctx, S.target, S.garment, tx, ty, cs, { alpha: 0.32, shadow: false });
+  }
 
   if (S.shake) {
     const t = (now - S.shake) / 350;

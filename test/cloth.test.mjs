@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCloth, fold, rotateCloth, flipCloth, bbox, maxLayers, evaluateFit, key } from '../src/cloth.js';
+import { createCloth, fold, rotateCloth, flipCloth, bbox, maxLayers, evaluateFit, neatness, key } from '../src/cloth.js';
 import { GARMENTS } from '../src/garments.js';
 
 const rect = (w, h) => ({ w, h, mask: () => true });
@@ -52,17 +52,41 @@ test('rotate swaps dimensions, flip keeps them and turns the cloth over', () => 
   for (const s of f.cells.values()) assert.equal(s[0].back, true);
 });
 
-test('evaluateFit ranks', () => {
+test('evaluateFit: fits if within the box and not too thick, slack is fine', () => {
   const c = createCloth(rect(10, 10)); // 20x20cm, 0.1cm
   const box = (w, d, h = 1) => evaluateFit(c, { w, d, h }, 0.1);
-  assert.equal(box(10, 10).rank, 'PERFECT');
-  assert.equal(box(11, 10).rank, 'PERFECT');
-  assert.equal(box(11, 11).rank, 'GREAT');
-  assert.equal(box(13, 13).rank, 'GOOD');
-  assert.equal(box(14, 14).reason, 'loose');
+  assert.equal(box(10, 10).ok, true);
+  assert.equal(box(20, 20).ok, true);
   assert.equal(box(9, 10).reason, 'overflow');
   assert.equal(box(10, 10, 0.05).reason, 'thick');
   const r = evaluateFit(createCloth(rect(4, 8)), { w: 8, d: 4, h: 1 }, 0.1);
   assert.equal(r.reason, 'overflow');
   assert.equal(r.rotatedFits, true);
+});
+
+test('neatness: same shape as the model scores 100, mirrored or rotated too', () => {
+  const g = GARMENTS.tshirt;
+  let model = createCloth(g);
+  model = fold(model, 'x', 15, -1);
+  model = fold(model, 'x', 31, 1);
+  model = fold(model, 'y', 17, 1);
+  const ax = ['x', 'x', 'y'];
+  assert.equal(neatness(model, model, 3, 3, ax, ax).score, 100);
+  assert.equal(neatness(rotateCloth(flipCloth(model)), model, 3, 3, ax, ax).score, 100);
+  // 裾を先に折ると、仕上がりの形が同じでも順番で減点されて★3 にならない
+  let hemFirst = createCloth(g);
+  hemFirst = fold(hemFirst, 'y', 17, 1);
+  hemFirst = fold(hemFirst, 'x', 15, -1);
+  hemFirst = fold(hemFirst, 'x', 31, 1);
+  const h = neatness(hemFirst, model, 3, 3, ['y', 'x', 'x'], ax);
+  assert.ok(h.stars < 3, `hem-first ${h.score}`);
+  // 同じ大きさでも、めちゃくちゃな折り方は低い
+  let messy = createCloth(g);
+  messy = fold(messy, 'y', 17, 1);
+  messy = fold(messy, 'x', 23, 1);
+  messy = fold(messy, 'x', 7, -1);
+  const n = neatness(messy, model, 3, 3, ['y', 'x', 'x'], ax);
+  assert.ok(n.score < 90, `messy score ${n.score}`);
+  // 手数オーバーは減点
+  assert.equal(neatness(model, model, 5, 3, ax, ax).score, 90);
 });

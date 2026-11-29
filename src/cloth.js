@@ -115,13 +115,8 @@ export function flipCloth(cloth) {
   return keepCenter(cloth, { cells });
 }
 
-export const RANKS = [
-  { rank: 'PERFECT', maxSlack: 2 },
-  { rank: 'GREAT', maxSlack: 6 },
-  { rank: 'GOOD', maxSlack: 12 },
-];
-
 // storage = { w, d: セル数, h: 高さ cm }  thickness = 1 枚あたりの厚さ cm
+// 幅・奥行きに収まり、厚さが高さ以内なら入る（すき間の大きさは問わない）
 export function evaluateFit(cloth, storage, thickness) {
   const b = bbox(cloth);
   const heightCm = round1(maxLayers(cloth) * thickness);
@@ -131,10 +126,67 @@ export function evaluateFit(cloth, storage, thickness) {
     return { ...base, ok: false, reason: 'overflow', rotatedFits };
   }
   if (heightCm > storage.h + 1e-9) return { ...base, ok: false, reason: 'thick' };
-  const slackCm = ((storage.w - b.w) + (storage.d - b.h)) * CELL_CM;
-  const r = RANKS.find((r) => slackCm <= r.maxSlack);
-  if (!r) return { ...base, ok: false, reason: 'loose', slackCm };
-  return { ...base, ok: true, rank: r.rank, slackCm };
+  return { ...base, ok: true, slackCm: ((storage.w - b.w) + (storage.d - b.h)) * CELL_CM };
+}
+
+// 重なり枚数のマップ（外接矩形の左上を原点に）を 8 通りの回転・反転で作る
+function countMaps(cloth) {
+  const b = bbox(cloth);
+  const pts = [];
+  for (const [k, s] of cloth.cells) {
+    const [x, y] = parseKey(k);
+    pts.push([x - b.minX, y - b.minY, s.length]);
+  }
+  const W = b.w, H = b.h;
+  const tf = [
+    (x, y) => [x, y], (x, y) => [W - 1 - x, y], (x, y) => [x, H - 1 - y], (x, y) => [W - 1 - x, H - 1 - y],
+    (x, y) => [y, x], (x, y) => [H - 1 - y, x], (x, y) => [y, W - 1 - x], (x, y) => [H - 1 - y, W - 1 - x],
+  ];
+  return tf.map((f) => {
+    const m = new Map();
+    for (const [x, y, c] of pts) m.set(key(...f(x, y)), c);
+    return m;
+  });
+}
+
+// 重なり枚数まで含めた形の一致度（0〜1）。向き・裏表は問わない
+export function shapeMatch(cloth, target) {
+  const t = countMaps(target)[0];
+  let best = 0;
+  for (const m of countMaps(cloth)) {
+    let inter = 0, union = 0;
+    for (const [k, c] of m) {
+      const d = t.get(k) || 0;
+      inter += Math.min(c, d);
+      union += Math.max(c, d);
+    }
+    for (const [k, d] of t) if (!m.has(k)) union += d;
+    best = Math.max(best, inter / union);
+  }
+  return best;
+}
+
+const fillRatio = (c) => { const b = bbox(c); return c.cells.size / (b.w * b.h); };
+
+// きれいさの採点（100 点満点）
+// 形：お手本の仕上がりとの一致（重なり枚数まで） 50
+// 手順：n 手目の折る向き（わき＝縦の折り線 / 裾・たけ＝横の折り線）がお手本と同じか 25
+// 四角さ 10、手数 15
+// axes / modelAxes は服を最初の向きにしたときの折り線の向き（'x' | 'y'）の列
+export function neatness(cloth, target, moves, par, axes = null, modelAxes = null) {
+  const shape = Math.round(50 * shapeMatch(cloth, target));
+  let order = 25;
+  if (axes && modelAxes) {
+    const n = Math.max(axes.length, modelAxes.length);
+    let same = 0;
+    for (let i = 0; i < n; i++) if (axes[i] && axes[i] === modelAxes[i]) same++;
+    order = Math.round((25 * same) / n);
+  }
+  const square = Math.round(10 * Math.min(1, fillRatio(cloth) / fillRatio(target)));
+  const steps = Math.max(0, 15 - 5 * Math.max(0, moves - par));
+  const score = shape + order + square + steps;
+  const stars = score >= 90 ? 3 : score >= 70 ? 2 : 1;
+  return { score, stars, shape, order, square, steps };
 }
 
 export const round1 = (v) => Math.round(v * 10) / 10;

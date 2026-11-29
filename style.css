@@ -221,6 +221,7 @@ h1 {
 #modal-body { color: var(--muted); line-height: 1.7; margin-bottom: 16px; }
 #modal-body .big-stars { font-size: 2.2rem; }
 #modal-body strong { color: var(--ink); }
+#modal-body .breakdown { font-size: 0.85rem; margin-top: 4px; }
 .modal-buttons { display: grid; gap: 10px; }
 
 @media (prefers-reduced-motion: reduce) {

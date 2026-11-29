@@ -1,7 +1,7 @@
 // ベスト記録の保存（localStorage が使えない環境でも動くように）
 const KEY = 'pitta-clothes-v1';
 
-const empty = () => ({ stages: {}, ta: { score: 0, count: 0 }, muted: false });
+const empty = () => ({ stages: {}, ta: { count: 0 }, muted: false });
 
 export function loadSave() {
   try {
